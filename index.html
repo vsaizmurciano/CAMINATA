@@ -16,7 +16,7 @@ html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--ink);font-family:'Barlow Semi Condensed',system-ui,sans-serif;font-size:20px}
 body.slow{background:#9fd8cb;color:#10231f}
 body.fast{background:#ff7a3d;color:#1d0d05}
-main{box-sizing:border-box;min-height:100%;max-width:460px;margin:auto;padding:20px;display:flex;flex-direction:column;justify-content:space-between;gap:16px;text-align:center}
+main{box-sizing:border-box;min-height:100%;max-width:460px;margin:auto;padding:20px;display:flex;flex-direction:column;justify-content:flex-start;padding-bottom:140px;gap:16px;text-align:center}
 h1{font-size:2.6rem;margin:8px 0 0}
 #time{font-size:min(38vw,11rem);font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 #bars{display:flex;gap:5px}
@@ -34,17 +34,19 @@ small{font-size:.9rem}
 <main>
 <div><h1 id="phase">Listo para salir</h1><p id="info"></p></div>
 <div id="time">3:00</div>
+<button id="go">Empezar</button>
 <div id="bars"></div>
 <div>
+<p><label><input type="checkbox" id="mix" checked> Sonar junto a mi música</label></p>
 <p><label>Rondas <select id="n"></select></label></p>
-<p><button id="go">Empezar</button></p>
 <div class="row"><button id="test">Probar pitido</button><button id="reset">Reiniciar</button></div>
 <p><small id="note">Sube el volumen y pulsa Empezar. Después puedes bloquear el móvil. No cierres la app.</small></p>
 </div>
 </main>
 <script>
 const $=id=>document.getElementById(id),LEN=180,HZ=8000;
-const player=new Audio();
+const media=new Audio();
+let player=media;
 let built=0;
 for(let i=1;i<=12;i++)$('n').add(new Option(i,i,i===8,i===8));
 // Un solo audio con toda la sesión: el móvil lo sigue reproduciendo bloqueado.
@@ -61,12 +63,33 @@ function wav(seconds,marks){
   }
   return URL.createObjectURL(new Blob([buf],{type:'audio/wav'}));
 }
+// Modo música: Web Audio con todos los pitidos programados de antemano.
+function mixer(marks,total){
+  const ac=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'playback'});
+  const t0=ac.currentTime+.1;
+  const tone=(at,dur,f,vol,type)=>{
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.type=type;o.frequency.value=f;g.gain.value=vol;
+    o.connect(g).connect(ac.destination);o.start(t0+at);o.stop(t0+at+dur);
+  };
+  for(const [at,f,count] of marks)for(let b=0;b<count;b++)tone(at+b*.45,.35,f,.9,'square');
+  tone(0,total,20,.003,'sine'); // tono inaudible para que el móvil no duerma la app
+  return {paused:true,
+    get currentTime(){return Math.max(0,ac.currentTime-t0)},
+    get ended(){return this.currentTime>=total},
+    play(){this.paused=false;return ac.resume()},
+    pause(){this.paused=true;ac.suspend()},
+    close(){ac.close()}};
+}
 function build(){
   const r=+$('n').value,marks=[];
   for(let k=0;k<r*2;k++)marks.push(k%2?[k*LEN,1320,3]:[k*LEN,660,2]);
   marks.push([r*2*LEN,1000,6]);
-  if(player.src)URL.revokeObjectURL(player.src);
-  player.src=wav(r*2*LEN+3,marks);built=r;
+  drop();
+  const total=r*2*LEN+3;
+  if($('mix').checked)player=mixer(marks,total);
+  else{player=media;media.src=wav(total,marks)}
+  built=r;
 }
 function draw(){
   const rounds=+$('n').value,total=rounds*2*LEN;
@@ -78,23 +101,32 @@ function draw(){
   $('info').textContent=end?'Has completado las '+rounds+' rondas':idle?rounds+' rondas, '+rounds*6+' minutos en total':'Ronda '+(Math.floor(seg/2)+1)+' de '+rounds;
   $('time').textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
   $('go').textContent=end?'Repetir':!player.paused?'Pausar':idle?'Empezar':'Continuar';
-  $('n').disabled=!idle;
+  $('n').disabled=$('mix').disabled=!idle;
   $('bars').innerHTML=Array.from({length:rounds},(_,i)=>'<i class="'+(e>=(i+1)*2*LEN?'on':'')+'"></i>').join('');
 }
+function drop(){
+  player.pause();
+  if(player.close)player.close();
+  if(media.src){URL.revokeObjectURL(media.src);media.removeAttribute('src')}
+  player=media;built=0;
+}
 function play(){
-  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}
-  if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:'Caminata 3 y 3'});
+  try{if(navigator.audioSession)navigator.audioSession.type=$('mix').checked?'ambient':'playback'}catch(e){}
+  if(player===media&&'mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:'Caminata 3 y 3'});
   player.play().catch(()=>$('note').textContent='No se pudo iniciar el audio. Pulsa Empezar otra vez.');
 }
 $('go').onclick=()=>{
   if(!player.paused&&!player.ended){player.pause();return}
   if(built!==+$('n').value||player.ended)build();
-  play();
+  play();draw();
 };
-$('reset').onclick=()=>{player.pause();built=0;draw()};
-$('test').onclick=()=>{const a=new Audio(wav(1.5,[[0,1320,3]]));a.play()};
-$('n').onchange=()=>{built=0;draw()};
-['timeupdate','play','pause','ended'].forEach(n=>player.addEventListener(n,draw));
+$('reset').onclick=()=>{drop();draw()};
+$('test').onclick=()=>{
+  if($('mix').checked){const t=mixer([[0,1320,3]],2);t.play();setTimeout(t.close,2000)}
+  else new Audio(wav(1.5,[[0,1320,3]])).play();
+};
+$('n').onchange=$('mix').onchange=()=>{drop();draw()};
+setInterval(draw,250);
 document.addEventListener('visibilitychange',draw);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 draw();
